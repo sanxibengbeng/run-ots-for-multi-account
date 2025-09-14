@@ -1,0 +1,151 @@
+#!/usr/bin/env bash
+
+# Prowler - the handy cloud security tool (copyright 2019) by Toni de la Fuente
+#
+# Licensed under the Apache License, Version 2.0 (the "License"); you may not
+# use this file except in compliance with the License. You may obtain a copy
+# of the License at http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software distributed
+# under the License is distributed on an "AS IS" BASIS, WITHOUT WARRANTIES OR
+# CONDITIONS OF ANY KIND, either express or implied. See the License for the
+# specific language governing permissions and limitations under the License.
+
+CHECK_ID_extra7171m="7.171m"
+CHECK_TITLE_extra7171m="[extra7171m] Check if IAM users have KMS and Secrets Manager access permissions"
+CHECK_SCORED_extra7171m="NOT_SCORED"
+CHECK_CIS_LEVEL_extra7171m="EXTRA"
+CHECK_SEVERITY_extra7171m="Critical"
+CHECK_ASFF_RESOURCE_TYPE_extra7171m="AwsIamUser"
+CHECK_ALTERNATE_check7171m="extra7171m"
+CHECK_SERVICENAME_extra7171m="iam"
+CHECK_RISK_extra7171m='IAM users with KMS and Secrets Manager permissions can access sensitive encryption keys and secrets. Admin permissions provide unrestricted access to these critical services.'
+CHECK_REMEDIATION_extra7171m='Review IAM user permissions and apply principle of least privilege. Consider using IAM roles instead of users for programmatic access.'
+CHECK_DOC_extra7171m='https://docs.aws.amazon.com/IAM/latest/UserGuide/best-practices.html'
+CHECK_CAF_EPIC_extra7171m='IAM'
+
+extra7171m(){
+  LIST_OF_IAM_USERS=$($AWSCLI iam list-users $PROFILE_OPT --query 'Users[*].UserName' --output text 2>&1)
+  if [[ $(echo "$LIST_OF_IAM_USERS" | grep -i "AccessDenied") ]]; then
+    textInfo "$REGION: Access Denied trying to list IAM users" "$REGION"
+    return
+  fi
+  
+  if [[ $LIST_OF_IAM_USERS ]]; then
+    for username in $LIST_OF_IAM_USERS; do
+      # Get attached policies
+      ATTACHED_POLICIES=$($AWSCLI iam list-attached-user-policies $PROFILE_OPT --user-name $username --query 'AttachedPolicies[*].PolicyArn' --output text 2>/dev/null)
+      
+      # Get inline policies
+      INLINE_POLICIES=$($AWSCLI iam list-user-policies $PROFILE_OPT --user-name $username --query 'PolicyNames[*]' --output text 2>/dev/null)
+      
+      # Get group memberships
+      USER_GROUPS=$($AWSCLI iam get-groups-for-user $PROFILE_OPT --user-name $username --query 'Groups[*].GroupName' --output text 2>/dev/null)
+      
+      has_kms_access=false
+      has_secrets_access=false
+      has_admin_access=false
+      
+      # Check attached policies
+      if [[ $ATTACHED_POLICIES ]]; then
+        for policy_arn in $ATTACHED_POLICIES; do
+          POLICY_VERSION=$($AWSCLI iam get-policy $PROFILE_OPT --policy-arn $policy_arn --query 'Policy.DefaultVersionId' --output text 2>/dev/null)
+          POLICY_DOCUMENT=$($AWSCLI iam get-policy-version $PROFILE_OPT --policy-arn $policy_arn --version-id $POLICY_VERSION --query 'PolicyVersion.Document' --output json 2>/dev/null)
+          
+          # Check for admin access (Action: "*" and Resource: "*" in same statement)
+          if echo "$POLICY_DOCUMENT" | jq -e '.Statement[] | select(.Effect == "Allow" and (.Action == "*" or (.Action | type == "array" and contains(["*"]))) and (.Resource == "*" or (.Resource | type == "array" and contains(["*"]))))' >/dev/null 2>&1; then
+            has_admin_access=true
+          fi
+          
+          if echo "$POLICY_DOCUMENT" | grep -q "kms:\*\|\"kms:.*\""; then
+            has_kms_access=true
+          fi
+          if echo "$POLICY_DOCUMENT" | grep -q "secretsmanager:\*\|\"secretsmanager:.*\""; then
+            has_secrets_access=true
+          fi
+        done
+      fi
+      
+      # Check inline policies
+      if [[ $INLINE_POLICIES ]]; then
+        for policy_name in $INLINE_POLICIES; do
+          POLICY_DOCUMENT=$($AWSCLI iam get-user-policy $PROFILE_OPT --user-name $username --policy-name $policy_name --query 'PolicyDocument' --output json 2>/dev/null)
+          
+          # Check for admin access (Action: "*" and Resource: "*" in same statement)
+          if echo "$POLICY_DOCUMENT" | jq -e '.Statement[] | select(.Effect == "Allow" and (.Action == "*" or (.Action | type == "array" and contains(["*"]))) and (.Resource == "*" or (.Resource | type == "array" and contains(["*"]))))' >/dev/null 2>&1; then
+            has_admin_access=true
+          fi
+          
+          if echo "$POLICY_DOCUMENT" | grep -q "kms:\*\|\"kms:.*\""; then
+            has_kms_access=true
+          fi
+          if echo "$POLICY_DOCUMENT" | grep -q "secretsmanager:\*\|\"secretsmanager:.*\""; then
+            has_secrets_access=true
+          fi
+        done
+      fi
+      
+      # Check group policies
+      if [[ $USER_GROUPS ]]; then
+        for group_name in $USER_GROUPS; do
+          GROUP_ATTACHED_POLICIES=$($AWSCLI iam list-attached-group-policies $PROFILE_OPT --group-name $group_name --query 'AttachedPolicies[*].PolicyArn' --output text 2>/dev/null)
+          GROUP_INLINE_POLICIES=$($AWSCLI iam list-group-policies $PROFILE_OPT --group-name $group_name --query 'PolicyNames[*]' --output text 2>/dev/null)
+          
+          # Check group attached policies
+          if [[ $GROUP_ATTACHED_POLICIES ]]; then
+            for policy_arn in $GROUP_ATTACHED_POLICIES; do
+              POLICY_VERSION=$($AWSCLI iam get-policy $PROFILE_OPT --policy-arn $policy_arn --query 'Policy.DefaultVersionId' --output text 2>/dev/null)
+              POLICY_DOCUMENT=$($AWSCLI iam get-policy-version $PROFILE_OPT --policy-arn $policy_arn --version-id $POLICY_VERSION --query 'PolicyVersion.Document' --output json 2>/dev/null)
+              
+              # Check for admin access (Action: "*" and Resource: "*" in same statement)
+              if echo "$POLICY_DOCUMENT" | jq -e '.Statement[] | select(.Effect == "Allow" and (.Action == "*" or (.Action | type == "array" and contains(["*"]))) and (.Resource == "*" or (.Resource | type == "array" and contains(["*"]))))' >/dev/null 2>&1; then
+                has_admin_access=true
+              fi
+              
+              if echo "$POLICY_DOCUMENT" | grep -q "kms:\*\|\"kms:.*\""; then
+                has_kms_access=true
+              fi
+              if echo "$POLICY_DOCUMENT" | grep -q "secretsmanager:\*\|\"secretsmanager:.*\""; then
+                has_secrets_access=true
+              fi
+            done
+          fi
+          
+          # Check group inline policies
+          if [[ $GROUP_INLINE_POLICIES ]]; then
+            for policy_name in $GROUP_INLINE_POLICIES; do
+              POLICY_DOCUMENT=$($AWSCLI iam get-group-policy $PROFILE_OPT --group-name $group_name --policy-name $policy_name --query 'PolicyDocument' --output json 2>/dev/null)
+              
+              # Check for admin access (Action: "*" and Resource: "*" in same statement)
+              if echo "$POLICY_DOCUMENT" | jq -e '.Statement[] | select(.Effect == "Allow" and (.Action == "*" or (.Action | type == "array" and contains(["*"]))) and (.Resource == "*" or (.Resource | type == "array" and contains(["*"]))))' >/dev/null 2>&1; then
+                has_admin_access=true
+              fi
+              
+              if echo "$POLICY_DOCUMENT" | grep -q "kms:\*\|\"kms:.*\""; then
+                has_kms_access=true
+              fi
+              if echo "$POLICY_DOCUMENT" | grep -q "secretsmanager:\*\|\"secretsmanager:.*\""; then
+                has_secrets_access=true
+              fi
+            done
+          fi
+        done
+      fi
+      
+      # Report findings
+      if [[ $has_admin_access == true ]]; then
+        textFail "$REGION: IAM user $username has Administrator access (includes KMS and Secrets Manager)" "$REGION" "$username"
+      elif [[ $has_kms_access == true && $has_secrets_access == true ]]; then
+        textFail "$REGION: IAM user $username has both KMS and Secrets Manager access" "$REGION" "$username"
+      elif [[ $has_kms_access == true ]]; then
+        textFail "$REGION: IAM user $username has KMS access" "$REGION" "$username"
+      elif [[ $has_secrets_access == true ]]; then
+        textFail "$REGION: IAM user $username has Secrets Manager access" "$REGION" "$username"
+      else
+        textPass "$REGION: IAM user $username has no KMS or Secrets Manager access" "$REGION" "$username"
+      fi
+    done
+  else
+    textInfo "$REGION: No IAM users found" "$REGION"
+  fi
+}
